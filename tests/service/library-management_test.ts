@@ -734,6 +734,24 @@ Deno.test("datalogger and whole-device publishing: each object stored with its c
       )).status,
       201,
     );
+    // Publishing the latest version again, unchanged, is refused.
+    assertEquals(
+      (await post(
+        `/configSnapshot/libraryConfig/${stationId}/version`,
+        station(dlDriver.id, tempDriver.id, phDriver.id),
+      )).status,
+      409,
+    );
+    // The same sensors in a different order are still the same version.
+    const reordered = station(dlDriver.id, tempDriver.id, phDriver.id);
+    reordered.sensors.reverse();
+    assertEquals(
+      (await post(
+        `/configSnapshot/libraryConfig/${stationId}/version`,
+        reordered,
+      )).status,
+      409,
+    );
     const versions = await prisma.systemLibraryConfigVersion.findMany({
       where: { systemLibraryConfigId: stationId },
       orderBy: { version: "asc" },

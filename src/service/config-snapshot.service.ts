@@ -150,17 +150,21 @@ export const getActiveConfig = async (query: QueryActiveConfigDto) => {
       /** The driver the datalogger config is recorded with. */
       dataloggerDriverId: datalogger?.dataloggerDriverId ?? null,
       source: dataloggerOwn
-        ? configSourceOf("datalogger", {
-          id: dataloggerOwn.id,
-          version: dataloggerOwn.version,
-          library: {
-            id: dataloggerOwn.DataloggerLibraryConfig.id,
-            name: dataloggerOwn.DataloggerLibraryConfig.name,
-            latestVersion: dataloggerOwn.DataloggerLibraryConfig
-              .DataloggerLibraryConfigVersion[0]?.version ?? null,
+        ? configSourceOf(
+          "datalogger",
+          {
+            id: dataloggerOwn.id,
+            version: dataloggerOwn.version,
+            library: {
+              id: dataloggerOwn.DataloggerLibraryConfig.id,
+              name: dataloggerOwn.DataloggerLibraryConfig.name,
+              latestVersion: dataloggerOwn.DataloggerLibraryConfig
+                .DataloggerLibraryConfigVersion[0]?.version ?? null,
+            },
+            config: dataloggerOwn.DataloggerConfig.config,
           },
-          config: dataloggerOwn.DataloggerConfig.config,
-        }, datalogger.config)
+          datalogger.config,
+        )
         : dataloggerSystem
         ? configSourceOf(
           "system",
@@ -181,18 +185,22 @@ export const getActiveConfig = async (query: QueryActiveConfigDto) => {
         id: s.id,
         sensorDriverId: s.sensorDriverId,
         source: own
-          ? configSourceOf("sensor", {
-            id: own.id,
-            version: own.version,
-            library: {
-              id: own.SensorLibraryConfig.id,
-              name: own.SensorLibraryConfig.name,
-              latestVersion:
-                own.SensorLibraryConfig.SensorLibraryConfigVersion[0]
-                  ?.version ?? null,
+          ? configSourceOf(
+            "sensor",
+            {
+              id: own.id,
+              version: own.version,
+              library: {
+                id: own.SensorLibraryConfig.id,
+                name: own.SensorLibraryConfig.name,
+                latestVersion:
+                  own.SensorLibraryConfig.SensorLibraryConfigVersion[0]
+                    ?.version ?? null,
+              },
+              config: own.SensorConfig.config,
             },
-            config: own.SensorConfig.config,
-          }, s.config)
+            s.config,
+          )
           : system
           ? configSourceOf(
             "system",
@@ -314,8 +322,13 @@ export const saveConfigSnapshot = async (body: SaveConfigSnapshotDto) => {
 const snapshotWithDrivers = async (body: {
   datalogger: Record<string, unknown>;
   dataloggerDriverId: string;
-  sensors:
-    ({ name: string; sensorDriverId: string } & Record<string, unknown>)[];
+  sensors: (
+    & { name: string; sensorDriverId: string }
+    & Record<
+      string,
+      unknown
+    >
+  )[];
 }): Promise<ConfigSnapshotDto> => {
   const { datalogger, dataloggerDriverId, sensors } = body;
   const dataloggerDriver = requireDriver(
@@ -436,13 +449,34 @@ export const createNewConfigSnapshotLibraryConfigVersion = async (
       SensorConfig: newSensorConfig,
     } = configSnapshot;
 
+    const sortSensors = (
+      rows: { name: string; config: unknown; sensorDriverId: string }[],
+    ) =>
+      rows
+        .map(({ name, config, sensorDriverId }) => ({
+          name,
+          config,
+          sensorDriverId,
+        }))
+        .sort(
+          (a, b) =>
+            a.name.localeCompare(b.name) ||
+            a.sensorDriverId.localeCompare(b.sensorDriverId) ||
+            JSON.stringify(a.config).localeCompare(JSON.stringify(b.config)),
+        );
     const configsEqual = isDeepStrictEqual(
-      oldDataloggerConfig,
-      newDataloggerConfig.map((d) => ({ config: d.config })),
+      oldDataloggerConfig.map(({ config, dataloggerDriverId }) => ({
+        config,
+        dataloggerDriverId,
+      })),
+      newDataloggerConfig.map(({ config, dataloggerDriverId }) => ({
+        config,
+        dataloggerDriverId,
+      })),
     ) &&
       isDeepStrictEqual(
-        oldSensorConfig,
-        newSensorConfig.map((s) => ({ config: s.config, name: s.name })),
+        sortSensors(oldSensorConfig),
+        sortSensors(newSensorConfig),
       );
 
     if (configsEqual) {
@@ -522,9 +556,11 @@ export const deleteConfigSnapshotLibraryConfig = async (
 };
 
 /** Rename one of your saved snapshots. Names are unique among yours. */
-export const renameSavedSnapshot = async (
-  body: { id: string; accountId: string; name: string },
-) => {
+export const renameSavedSnapshot = async (body: {
+  id: string;
+  accountId: string;
+  name: string;
+}) => {
   try {
     const count = await configSnapshotRepository.renameSavedSnapshot(body);
     if (!count) throw new HttpException(404, "saved config not found");
@@ -541,9 +577,10 @@ export const renameSavedSnapshot = async (
 };
 
 /** Delete (archive) one of your saved snapshots. */
-export const deleteSavedSnapshot = async (
-  body: { id: string; accountId: string },
-) => {
+export const deleteSavedSnapshot = async (body: {
+  id: string;
+  accountId: string;
+}) => {
   const count = await configSnapshotRepository.archiveSavedSnapshot(body);
   if (!count) throw new HttpException(404, "saved config not found");
 };
