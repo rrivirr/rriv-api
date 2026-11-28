@@ -68,3 +68,62 @@ Deno.test("errorHandler never logs a service token, even at debug level", () => 
     logger.level = previousLevel;
   }
 });
+
+Deno.test("errorHandler scrubs a generic error and a non-Error object", () => {
+  let output = "";
+  const transport = new winston.transports.Stream({
+    stream: new Writable({
+      write(chunk, _encoding, done) {
+        output += chunk.toString();
+        done();
+      },
+    }),
+  });
+  const previousLevel = logger.level;
+  logger.level = "debug";
+  logger.add(transport);
+
+  const response = (onStatus: (code: number) => void) => ({
+    status(code: number) {
+      onStatus(code);
+      return this;
+    },
+    send() {
+      return this;
+    },
+  });
+
+  try {
+    let status = 0;
+    const error = new Error(
+      `upstream failed: Authorization: Bearer ${TOKEN}`,
+    );
+    error.stack = `Error: upstream failed\n    at handler (Bearer ${TOKEN})`;
+    errorHandler(
+      error,
+      {} as never,
+      response((code) => status = code) as never,
+      () => {},
+    );
+
+    assertEquals(status, 500);
+    assert(output.includes("upstream failed"), output);
+    assert(!output.includes(TOKEN), "token leaked from a generic error");
+
+    output = "";
+    errorHandler(
+      { token: TOKEN, nested: { password: "hunter2" } },
+      {} as never,
+      response((code) => status = code) as never,
+      () => {},
+    );
+    assert(!output.includes(TOKEN), "token leaked from a non-Error object");
+    assert(
+      !output.includes("hunter2"),
+      "password leaked from a non-Error object",
+    );
+  } finally {
+    logger.remove(transport);
+    logger.level = previousLevel;
+  }
+});
