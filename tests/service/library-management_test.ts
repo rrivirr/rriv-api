@@ -1,4 +1,4 @@
-import { assertEquals } from "@std/assert";
+import { assert, assertEquals } from "@std/assert";
 import { prisma, resetDb } from "../support/db.ts";
 import { startHarness } from "../support/harness.ts";
 import { apiFetch, listen } from "../support/http.ts";
@@ -107,6 +107,31 @@ Deno.test("library configs: owners edit name, description and visibility; offici
         body: json({ name: "mine-now" }),
       })).status,
       404,
+    );
+
+    // A name the owner already uses.
+    const other = await apiFetch(server.url, "/sensor/libraryConfig", {
+      method: "POST",
+      headers: ownerAuth,
+      body: json({
+        name: "ec-probe",
+        config: { type: "ec" },
+        sensorName: "ec",
+        sensorDriverId: drivers.sensorDriverId,
+      }),
+    });
+    assertEquals(other.status, 201);
+    assertEquals(
+      (await apiFetch(
+        server.url,
+        `/sensor/libraryConfig/${(await other.json()).id}`,
+        {
+          method: "PATCH",
+          headers: ownerAuth,
+          body: json({ name: "ph-standard" }),
+        },
+      )).status,
+      409,
     );
 
     // Only admins mark configs official.
@@ -518,6 +543,287 @@ Deno.test("library configs must pass the driver schema, like device uploads", as
       select: { SensorConfig: { select: { sensorDriverId: true } } },
     });
     assertEquals(stored.SensorConfig.sensorDriverId, typed.id);
+  } finally {
+    await server.close();
+    await harness.stop();
+  }
+});
+
+Deno.test("datalogger and whole-device library configs: owners edit, isMine, official stays public", async () => {
+  const harness = await startHarness();
+  const server = await listen();
+  try {
+    await resetDb();
+    const owner = await createAccount();
+    const admin = await createAccount({ email: "admin@test.local" });
+    const stranger = await createAccount();
+    harness.authApi.seed([
+      { user: `user:${admin.id}`, relation: "admin", object: "system:rriv" },
+    ]);
+    const drivers = await seedDrivers(owner.id);
+    const ownerAuth = await authFor(harness, owner.id);
+    const adminAuth = await authFor(harness, admin.id);
+    const strangerAuth = await authFor(harness, stranger.id);
+
+    const kinds = [
+      {
+        kind: "datalogger",
+        base: "/datalogger/libraryConfig",
+        body: (name: string) => ({
+          name,
+          dataloggerDriverId: drivers.dataloggerDriverId,
+          config: { interval: 15 },
+        }),
+      },
+      {
+        kind: "system",
+        base: "/configSnapshot/libraryConfig",
+        body: (name: string) => ({
+          name,
+          dataloggerDriverId: drivers.dataloggerDriverId,
+          datalogger: { interval: 15 },
+          sensors: [{
+            name: "ph",
+            sensorDriverId: drivers.sensorDriverId,
+            type: "ph",
+          }],
+        }),
+      },
+    ];
+
+    for (const { kind, base, body } of kinds) {
+      const create = async (name: string) => {
+        const res = await apiFetch(server.url, base, {
+          method: "POST",
+          headers: ownerAuth,
+          body: json(body(name)),
+        });
+        assertEquals(res.status, 201, `${kind}: create ${name}`);
+        return (await res.json()).id as string;
+      };
+      const patch = (id: string, changes: unknown, headers = ownerAuth) =>
+        apiFetch(server.url, `${base}/${id}`, {
+          method: "PATCH",
+          headers,
+          body: json(changes),
+        });
+      const detail = async (id: string, headers: Record<string, string>) =>
+        await (await apiFetch(server.url, `${base}/${id}`, { headers })).json();
+
+      const first = await create(`${kind}-a`);
+      const second = await create(`${kind}-b`);
+
+      // Rename, describe, publish.
+      const patched = await patch(first, {
+        name: `${kind}-std`,
+        description: "field kit",
+        isPublic: true,
+      });
+      assertEquals(patched.status, 200, kind);
+      const edited = await patched.json();
+      assertEquals(
+        [edited.name, edited.description, edited.isPublic],
+        [`${kind}-std`, "field kit", true],
+        kind,
+      );
+
+      // The detail says whose it is, without exposing the creator's id.
+      const mine = await detail(first, ownerAuth);
+      assertEquals(mine.isMine, true, kind);
+      assert(!("creatorId" in mine), `${kind}: creatorId on owner's detail`);
+      const theirs = await detail(first, strangerAuth);
+      assertEquals(theirs.isMine, false, kind);
+      assert(
+        !("creatorId" in theirs),
+        `${kind}: creatorId on stranger's detail`,
+      );
+
+      // Someone else's config; a name the owner already uses.
+      assertEquals(
+        (await patch(first, { name: "taken" }, strangerAuth)).status,
+        404,
+        kind,
+      );
+      assertEquals(
+        (await patch(second, { name: `${kind}-std` })).status,
+        409,
+        kind,
+      );
+
+      // A private config marked official becomes public, and stays public.
+      const marked = await apiFetch(
+        server.url,
+        `/admin/libraryConfig/${kind}/${second}`,
+        {
+          method: "PATCH",
+          headers: adminAuth,
+          body: json({ isOfficial: true }),
+        },
+      );
+      assertEquals(marked.status, 200, kind);
+      const official = await marked.json();
+      assertEquals(
+        [official.isOfficial, official.isPublic],
+        [true, true],
+        kind,
+      );
+      assertEquals(
+        (await patch(second, { isPublic: false })).status,
+        409,
+        kind,
+      );
+    }
+  } finally {
+    await server.close();
+    await harness.stop();
+  }
+});
+
+Deno.test("datalogger and whole-device publishing: each object stored with its chosen driver, unknown ones refused", async () => {
+  const harness = await startHarness();
+  const server = await listen();
+  try {
+    await resetDb();
+    const owner = await createAccount();
+    const sensorDriver = (name: string) =>
+      prisma.sensorDriver.create({
+        data: { name, validation: { type: "object" }, creatorId: owner.id },
+      });
+    const phDriver = await sensorDriver("ph-driver");
+    const tempDriver = await sensorDriver("temp-driver");
+    const dlDriver = await prisma.dataloggerDriver.create({
+      data: {
+        name: "rriv",
+        validation: { type: "object" },
+        creatorId: owner.id,
+      },
+    });
+    const auth = await authFor(harness, owner.id);
+    const post = (path: string, body: unknown) =>
+      apiFetch(server.url, path, {
+        method: "POST",
+        headers: auth,
+        body: json(body),
+      });
+    const unknown = crypto.randomUUID();
+
+    // Whole device, a different driver per sensor.
+    const station = (
+      dataloggerDriverId: string,
+      ph: string | undefined,
+      temp: string,
+    ) => ({
+      dataloggerDriverId,
+      datalogger: { interval: 15 },
+      sensors: [
+        { name: "ph", ...(ph ? { sensorDriverId: ph } : {}), type: "ph" },
+        { name: "temp", sensorDriverId: temp, type: "ds18b20" },
+      ],
+    });
+    const created = await post("/configSnapshot/libraryConfig", {
+      name: "station",
+      ...station(dlDriver.id, phDriver.id, tempDriver.id),
+    });
+    assertEquals(created.status, 201);
+    const stationId = (await created.json()).id;
+    // The next version swaps the sensors' drivers.
+    assertEquals(
+      (await post(
+        `/configSnapshot/libraryConfig/${stationId}/version`,
+        station(dlDriver.id, tempDriver.id, phDriver.id),
+      )).status,
+      201,
+    );
+    const versions = await prisma.systemLibraryConfigVersion.findMany({
+      where: { systemLibraryConfigId: stationId },
+      orderBy: { version: "asc" },
+      select: {
+        ConfigSnapshot: {
+          select: {
+            DataloggerConfig: { select: { dataloggerDriverId: true } },
+            SensorConfig: {
+              select: { name: true, sensorDriverId: true },
+              orderBy: { name: "asc" },
+            },
+          },
+        },
+      },
+    });
+    const drivers = versions.map(({ ConfigSnapshot }) => ({
+      datalogger: ConfigSnapshot.DataloggerConfig.map((d) =>
+        d.dataloggerDriverId
+      ),
+      sensors: ConfigSnapshot.SensorConfig.map((s) => [
+        s.name,
+        s.sensorDriverId,
+      ]),
+    }));
+    assertEquals(drivers, [
+      {
+        datalogger: [dlDriver.id],
+        sensors: [["ph", phDriver.id], ["temp", tempDriver.id]],
+      },
+      {
+        datalogger: [dlDriver.id],
+        sensors: [["ph", tempDriver.id], ["temp", phDriver.id]],
+      },
+    ]);
+
+    // Missing or unknown drivers are refused, on create and on new versions.
+    const dl = await post("/datalogger/libraryConfig", {
+      name: "dl-base",
+      dataloggerDriverId: dlDriver.id,
+      config: { interval: 15 },
+    });
+    assertEquals(dl.status, 201);
+    const dlId = (await dl.json()).id;
+    const refused: [string, unknown][] = [
+      ["/datalogger/libraryConfig", { name: "dl-none", config: {} }],
+      ["/datalogger/libraryConfig", {
+        name: "dl-unknown",
+        dataloggerDriverId: unknown,
+        config: {},
+      }],
+      [`/datalogger/libraryConfig/${dlId}/version`, {
+        dataloggerDriverId: unknown,
+        config: {},
+      }],
+      ["/configSnapshot/libraryConfig", {
+        name: "st-unknown-dl",
+        ...station(unknown, phDriver.id, tempDriver.id),
+      }],
+      ["/configSnapshot/libraryConfig", {
+        name: "st-no-sensor-driver",
+        ...station(dlDriver.id, undefined, tempDriver.id),
+      }],
+      ["/configSnapshot/libraryConfig", {
+        name: "st-unknown-sensor",
+        ...station(dlDriver.id, unknown, tempDriver.id),
+      }],
+      [
+        `/configSnapshot/libraryConfig/${stationId}/version`,
+        station(dlDriver.id, phDriver.id, unknown),
+      ],
+    ];
+    for (const [path, body] of refused) {
+      assertEquals((await post(path, body)).status, 422, path);
+    }
+    // Nothing was written by the refused requests.
+    assertEquals(await prisma.dataloggerLibraryConfig.count(), 1);
+    assertEquals(
+      await prisma.dataloggerLibraryConfigVersion.count({
+        where: { dataloggerLibraryConfigId: dlId },
+      }),
+      1,
+    );
+    assertEquals(await prisma.systemLibraryConfig.count(), 1);
+    assertEquals(versions.length, 2);
+    assertEquals(
+      await prisma.systemLibraryConfigVersion.count({
+        where: { systemLibraryConfigId: stationId },
+      }),
+      2,
+    );
   } finally {
     await server.close();
     await harness.stop();

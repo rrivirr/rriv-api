@@ -115,7 +115,10 @@ export const createUser = async (body: {
     return userId;
     // deno-lint-ignore no-explicit-any
   } catch (error: any) {
-    logger.debug(error);
+    logger.debug({
+      message: "keycloak create user failed",
+      error: serializeError(error),
+    });
     const errorResponse = error?.response?.data;
     const errorMessage = errorResponse.errorMessage;
     const errorStatus = error?.status;
@@ -149,7 +152,10 @@ export const executeActionsEmail = async (
     );
     // deno-lint-ignore no-explicit-any
   } catch (error: any) {
-    logger.debug(error);
+    logger.debug({
+      message: "keycloak execute actions email failed",
+      error: serializeError(error),
+    });
     const errorInformation = error?.response?.data || error;
     if (errorOut) {
       throw new HttpException(500, errorInformation);

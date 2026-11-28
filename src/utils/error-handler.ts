@@ -51,8 +51,7 @@ export default (
       message: `Internal Server Error`,
     });
   } else {
-    errorLogger.error(err);
-    errorLogger.error(err?.stack);
+    errorLogger.error(serializeError(err));
 
     res.status(500).send({
       code: 500,

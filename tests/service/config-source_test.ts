@@ -3,6 +3,7 @@ import { prisma, resetDb } from "../support/db.ts";
 import { startHarness } from "../support/harness.ts";
 import {
   createAccount,
+  createContext,
   createOwnedDeviceContext,
 } from "../support/factories.ts";
 import { assertRejectsWithCode } from "../support/assert.ts";
@@ -298,7 +299,18 @@ Deno.test("sensor source is checked: readable, right kind, same type", async () 
       422,
     );
 
+    // A sensor version can't be a datalogger's source.
+    await assertRejectsWithCode(
+      () =>
+        t.datalogger({ interval: 15 }, {
+          // deno-lint-ignore no-explicit-any
+          source: { kind: "sensor" as any, versionId: v1 },
+        }),
+      422,
+    );
+
     assertEquals((await t.sensorRows("ph")).length, 0);
+    assertEquals((await t.dataloggerRows()).length, 0);
   } finally {
     await harness.stop();
   }
@@ -331,6 +343,11 @@ Deno.test("whole-device apply: system source on sensors and datalogger", async (
     // A sensor the version doesn't have can't claim it as a source.
     await assertRejectsWithCode(
       () => t.sensor("ec", { type: "ec" }, { source }),
+      422,
+    );
+    // Nor can one of a different type from the version's sensor.
+    await assertRejectsWithCode(
+      () => t.sensor("ph", { type: "temperature" }, { source }),
       422,
     );
 
@@ -479,6 +496,24 @@ Deno.test("removing a sensor needs edit access to the device context", async () 
             contextId: t.context.id,
           })),
       403,
+    );
+    // One of the owner's contexts, but the device isn't in it.
+    const elsewhere = await createContext(t.account.id);
+    harness.authApi.seed([{
+      user: `user:${t.account.id}`,
+      relation: "owner",
+      object: `context:${elsewhere.id}`,
+    }]);
+    await assertRejectsWithCode(
+      () =>
+        harness.asUser(t.account.id, () =>
+          deactivateSensorConfig({
+            name: "ph",
+            accountId: t.account.id,
+            deviceId: t.device.id,
+            contextId: elsewhere.id,
+          })),
+      422,
     );
     assertEquals((await t.sensorRows("ph"))[0].active, true);
   } finally {

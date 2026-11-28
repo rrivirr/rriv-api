@@ -95,3 +95,61 @@ Deno.test("POST /sensor/config: 201 on a change, 200 and no row when identical; 
     await harness.stop();
   }
 });
+
+Deno.test("POST /datalogger/config: 201 on a change, 200 and no row when identical", async () => {
+  const harness = await startHarness();
+  const server = await listen();
+  try {
+    await resetDb();
+    const { account, device, context, deviceContext } =
+      await createOwnedDeviceContext();
+    harness.authApi.seed([{
+      user: `user:${account.id}`,
+      relation: "owner",
+      object: `context:${context.id}`,
+    }]);
+    const driver = await prisma.dataloggerDriver.create({
+      data: {
+        name: "rriv",
+        validation: { type: "object" },
+        creatorId: account.id,
+      },
+    });
+    const auth = {
+      authorization: `Bearer ${await harness.tokenFor(account.id)}`,
+    };
+    const upload = (config: Record<string, unknown>) =>
+      apiFetch(server.url, "/datalogger/config", {
+        method: "POST",
+        headers: auth,
+        body: JSON.stringify({
+          name: "datalogger",
+          config,
+          dataloggerDriverId: driver.id,
+          deviceId: device.id,
+          contextId: context.id,
+          singlePropertyChange: false,
+          createdAt: new Date().toISOString(),
+        }),
+      });
+
+    const created = await upload({ sleep_interval: 15 });
+    assertEquals(created.status, 201);
+    const row = await created.json();
+
+    const same = await upload({ sleep_interval: 15 });
+    assertEquals(same.status, 200);
+    const body = await same.json();
+    assertEquals(body.id, row.id);
+    assert(!("unchanged" in body));
+
+    assertEquals((await upload({ sleep_interval: 30 })).status, 201);
+    const rows = await prisma.dataloggerConfig.findMany({
+      where: { ConfigSnapshot: { deviceContextId: deviceContext.id } },
+    });
+    assertEquals(rows.length, 2);
+  } finally {
+    await server.close();
+    await harness.stop();
+  }
+});
