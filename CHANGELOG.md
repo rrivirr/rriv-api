@@ -1,3 +1,13 @@
+# [1.20.0](https://github.com/rrivirr/rriv-api/compare/v1.19.15...v1.20.0) (2026-11-28)
+
+### Bug Fixes
+
+* reject unchaged device library versions ([1828882](https://github.com/rrivirr/rriv-api/commit/182888296ee965ad325f159013734566e6e7a91d))
+
+### Features
+
+* library configs rework ([8ead11e](https://github.com/rrivirr/rriv-api/commit/8ead11e318e8320eb585bbf1d70cc036ddb573c1))
+
 ## [1.19.15](https://github.com/rrivirr/rriv-api/compare/v1.19.14...v1.19.15) (2026-11-17)
 
 ### Bug Fixes
